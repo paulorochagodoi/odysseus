@@ -845,7 +845,7 @@ def note_should_sync(note) -> bool:
     adding a paragraph to a synced checklist never deletes it upstream. A new
     note is a task when it is stored as one, or is nothing but task lines.
     """
-    if getattr(note, "remote_id", None) or getattr(note, "origin", None) == "mstodo":
+    if getattr(note, "remote_id", None):
         return True
     stored = str(getattr(note, "note_type", "") or "").strip().lower()
     if stored in SYNCED_NOTE_TYPES:

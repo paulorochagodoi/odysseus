@@ -54,6 +54,7 @@ const REAL_MODULES = new Set([
   path.join(JS, 'settings/integrations/forms/api.js'),
   path.join(JS, 'settings/integrations/forms/caldav.js'),
   path.join(JS, 'settings/integrations/forms/carddav.js'),
+  path.join(JS, 'settings/integrations/forms/microsoft.js'),
   path.join(JS, 'settings/integrations/forms/email.js'),
   path.join(JS, 'settings/integrations/forms/mcp.js'),
   path.join(JS, 'settings/integrations/forms/vault.js'),

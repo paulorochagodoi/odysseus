@@ -36,6 +36,7 @@ _GATE_FUNCTIONS = (
 
 # Just enough of <template> for the gate: textContent and a media check.
 _DOM_STUB = r"""
+const _hasRichHtmlElement = (h) => /<(?:img|video|audio|iframe|table)\b/i.test(String(h));
 globalThis.document = { createElement: () => {
   let html = '';
   return {

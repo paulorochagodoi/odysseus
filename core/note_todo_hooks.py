@@ -61,6 +61,23 @@ def _queue(session, owner, note_id: str, action: str) -> None:
     session.info.setdefault(_QUEUE_KEY, []).append((owner or "", note_id, action))
 
 
+def mark_cas_update(session, note, changes: dict) -> None:
+    """The write-back for an edit written by `core.note_writes.commit_if_unchanged`.
+
+    That compare-and-swap writes by Core UPDATE from the note's attribute
+    history, so `before_flush` never runs for it. `changes` is the column
+    dict about to be written; the pending marker is added to it, and the push
+    is queued for the commit that follows (a lost swap rolls it back).
+    """
+    if session.info.get(INTERNAL_FLAG):
+        return
+    if not any(name in changes for name in _SYNCED_FIELDS) or not _should_sync(note):
+        return
+    action = "update" if note.remote_id else "create"
+    changes["todo_sync_pending"] = action
+    _queue(session, note.owner, note.id, action)
+
+
 def _before_flush(session, flush_context, instances) -> None:
     if session.info.get(INTERNAL_FLAG):
         return
@@ -103,6 +120,13 @@ def _run_pushes(pushes) -> None:
             logger.warning("Microsoft To Do %s push crashed for note=%s", action, note_id, exc_info=True)
 
 
+def _dispatch(pushes) -> None:
+    """Run the pushes off the request path. Tests replace this to observe them."""
+    threading.Thread(
+        target=_run_pushes, args=(pushes,), name="mstodo-writeback", daemon=True,
+    ).start()
+
+
 def _after_commit(session) -> None:
     pushes = session.info.pop(_QUEUE_KEY, None)
     if not pushes:
@@ -112,12 +136,7 @@ def _after_commit(session) -> None:
     final: dict = {}
     for owner, note_id, action in pushes:
         final[(owner, note_id)] = action
-    threading.Thread(
-        target=_run_pushes,
-        args=([(o, n, a) for (o, n), a in final.items()],),
-        name="mstodo-writeback",
-        daemon=True,
-    ).start()
+    _dispatch([(o, n, a) for (o, n), a in final.items()])
 
 
 def _after_rollback(session) -> None:

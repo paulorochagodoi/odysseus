@@ -16,7 +16,13 @@ _REPO = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="module")
 def settings():
-    return (_REPO / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+    # The integrations panel was split out of settings.js: the host builds the
+    # cards and the picker, the Microsoft form lives in its own module.
+    base = _REPO / "static" / "js" / "settings" / "integrations"
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (base / "unified.js", base / "forms" / "microsoft.js")
+    )
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +63,7 @@ def test_the_picker_offers_it(settings):
 
 
 def test_the_form_is_reachable_from_the_picker(settings):
-    assert "else if (type === 'mstodo') showMsTodoForm();" in settings
+    assert "else if (type === 'mstodo') await showMsTodoForm(ctx);" in settings
 
 
 def test_disconnecting_calls_the_notes_route(settings):
@@ -76,8 +82,7 @@ def test_the_form_names_the_permission_the_app_registration_needs(settings):
 def test_the_connect_button_is_disabled_without_an_app_registration(settings):
     """Otherwise the button bounces the user to a Microsoft error page."""
     assert "MICROSOFT_OAUTH_CLIENT_ID is not set" in settings
-    block = settings[settings.index("async function showMsTodoForm"):]
-    block = block[:block.index("// ── CalDAV form")]
+    block = settings[settings.index("export async function showMsTodoForm"):]
     assert "if (!configured) return;" in block
 
 

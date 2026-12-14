@@ -249,11 +249,11 @@ async def test_lost_ack_reconciles_real_local_commit_and_never_recreates(
 
     pushed = []
 
-    async def lost_response(owner, uid, action):
+    async def lost_response(owner, uid, action, source="caldav"):
         pushed.append((owner, uid, action))
         raise TimeoutError("simulated lost response after local commit")
 
-    monkeypatch.setattr(calendar_routes, "_push_caldav_event_after_commit", lost_response)
+    monkeypatch.setattr(calendar_routes, "_push_remote_event_after_commit", lost_response)
     ledger = CalendarSettlement(path, "alice", "msg", "account")
     ledger.persist([_payload()], "1")
     index, entry, reconcile = ledger.claim()

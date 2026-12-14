@@ -28,7 +28,10 @@ def inbox():
 
 @pytest.fixture(scope="module")
 def settings():
-    return (_REPO / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+    # settings.js is only the coordinator now; the panels live in settings/**.
+    base = _REPO / "static" / "js"
+    paths = [base / "settings.js", *sorted((base / "settings").rglob("*.js"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in paths)
 
 
 # ── The shared rules ──────────────────────────────────────────────

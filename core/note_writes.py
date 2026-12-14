@@ -329,6 +329,10 @@ def commit_if_unchanged(db, note: Note, stamp: Any, user: Optional[str] = None) 
     table = Note.__table__
     note_id = note.id
     changes["updated_at"] = utcnow_naive()
+    # This path writes by Core UPDATE, so the session's flush hooks never see
+    # it: let the Microsoft To Do write-back mark and queue the change here.
+    from core.note_todo_hooks import mark_cas_update
+    mark_cas_update(db, note, changes)
     if stamp is None:
         # A row a raw SQL writer left without a timestamp.
         same_version = table.c.updated_at.is_(None)

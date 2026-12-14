@@ -7808,7 +7808,7 @@ def setup_email_routes():
             db.close()
 
     @router.get("/accounts/{account_id}/signature-image")
-    async def get_signature_image(account_id: str, owner: str = Depends(require_user)):
+    async def get_signature_image(account_id: str, owner: str = Depends(require_email_browser_session)):
         """Serve the account's signature image for the settings preview.
 
         Owner-scoped like every other account read: the image is not a
@@ -8229,7 +8229,7 @@ def setup_email_routes():
     # ── Microsoft (Outlook / Office 365) OAuth2 routes ──
 
     @router.get("/oauth/microsoft/authorize")
-    async def microsoft_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_user)):
+    async def microsoft_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session_owner)):
         import urllib.parse
         _assert_owns_account(account_id, owner)
         client_id = os.environ.get("MICROSOFT_OAUTH_CLIENT_ID", "")

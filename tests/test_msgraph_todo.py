@@ -56,21 +56,30 @@ def test_core_fields_map_onto_a_note():
     assert row["remote_id"] == "AAMkTask=="
 
 
-def test_checklist_items_become_note_items():
-    row = mt.graph_task_to_row(_task(checklistItems=[
+def test_checklist_items_become_task_lines_in_the_content():
+    """Notes are markdown documents: the steps are task lines, not an `items`
+    column, which the startup migration empties."""
+    row = mt.graph_task_to_row(_task(body={"contentType": "text", "content": ""}, checklistItems=[
         {"displayName": "2%", "isChecked": True},
         {"displayName": "oat", "isChecked": False},
     ]))
-    assert json.loads(row["items"]) == [
-        {"text": "2%", "done": True}, {"text": "oat", "done": False},
-    ]
+    assert row["items"] is None
+    assert row["content"].splitlines() == ["- [x] 2%", "- [ ] oat"]
+
+
+def test_the_body_text_comes_before_the_steps():
+    row = mt.graph_task_to_row(_task(
+        body={"contentType": "text", "content": "from the shop"},
+        checklistItems=[{"displayName": "oat", "isChecked": False}],
+    ))
+    assert row["content"] == "from the shop\n\n- [ ] oat"
 
 
 def test_blank_checklist_entries_are_dropped():
-    row = mt.graph_task_to_row(_task(checklistItems=[
+    row = mt.graph_task_to_row(_task(body={"contentType": "text", "content": ""}, checklistItems=[
         {"displayName": "   ", "isChecked": False}, {"displayName": "real"},
     ]))
-    assert json.loads(row["items"]) == [{"text": "real", "done": False}]
+    assert row["content"] == "- [ ] real"
 
 
 def test_a_task_with_no_steps_stores_no_items():

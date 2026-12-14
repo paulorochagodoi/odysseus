@@ -2710,6 +2710,19 @@ class Note(TimestampMixin, Base):
     # can undo it while nobody has changed the note since.
     agent_undo        = Column(Text, nullable=True)
 
+    # ── Microsoft To Do sync ──────────────────────────────────────────────
+    # A todo note is the local half of a Graph `todoTask`. The list it lives
+    # in maps to the note's label, the checklist items to the task's
+    # `checklistItems`, and `archived` to the task's completed status.
+    # "mstodo" once the row came from (or reached) Graph; NULL for a purely
+    # local note, which the pull must therefore never prune.
+    origin            = Column(String, nullable=True, index=True)
+    remote_id         = Column(String, nullable=True, index=True)  # todoTask id
+    remote_etag       = Column(String, nullable=True)              # @odata.etag
+    remote_list_id    = Column(String, nullable=True)              # todoTaskList id
+    todo_account_id   = Column(String, nullable=True, index=True)  # msgraph account uuid
+    todo_sync_pending = Column(String, nullable=True)              # create | update | delete
+
 
 class NoteShare(TimestampMixin, Base):
     """Another account's access to a note: `view` (read) or `edit` (content,
@@ -2747,19 +2760,6 @@ class NoteVersion(Base):
     author     = Column(String, nullable=True)
     fields     = Column(Text, nullable=False)
     digest     = Column(String, nullable=False)
-
-    # ── Microsoft To Do sync ──────────────────────────────────────────────
-    # A todo note is the local half of a Graph `todoTask`. The list it lives
-    # in maps to the note's label, the checklist items to the task's
-    # `checklistItems`, and `archived` to the task's completed status.
-    # "mstodo" once the row came from (or reached) Graph; NULL for a purely
-    # local note, which the pull must therefore never prune.
-    origin            = Column(String, nullable=True, index=True)
-    remote_id         = Column(String, nullable=True, index=True)  # todoTask id
-    remote_etag       = Column(String, nullable=True)              # @odata.etag
-    remote_list_id    = Column(String, nullable=True)              # todoTaskList id
-    todo_account_id   = Column(String, nullable=True, index=True)  # msgraph account uuid
-    todo_sync_pending = Column(String, nullable=True)              # create | update | delete
 
 
 class CalendarCal(TimestampMixin, Base):

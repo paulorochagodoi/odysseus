@@ -7,9 +7,7 @@ verify.
 
 Transport note: these drive the ASGI app through ``httpx.ASGITransport``
 rather than ``starlette.testclient.TestClient``, matching
-``test_notes_fail_closed_auth.py`` — and because the write-back runs as a
-FastAPI background task, which only executes when the real request cycle
-does.
+``test_notes_fail_closed_auth.py``.
 """
 
 import json
@@ -26,6 +24,8 @@ from sqlalchemy.pool import NullPool
 import core.database as cdb
 import routes.note_routes as nr
 from core.database import MsTodoDeletedNote, Note
+from core import note_todo_hooks as hooks
+from core.note_todo_hooks import internal_session
 from src import msgraph_todo as mt
 
 _PEER = ("203.0.113.7", 54321)
@@ -65,9 +65,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.delenv("LOCALHOST_BYPASS", raising=False)
 
+    # The write-back hangs off the database session, so intercept where the
+    # hook hands the pushes off rather than the Graph call itself.
     pushes = []
-    monkeypatch.setattr(mt, "push_note_blocking",
-                        lambda owner, note_id, action: pushes.append((owner, note_id, action)))
+    monkeypatch.setattr(hooks, "_dispatch", lambda queued: pushes.extend(queued))
 
     app = FastAPI()
     app.state.auth_manager = SimpleNamespace(is_configured=True)
@@ -89,7 +90,8 @@ def _note(factory, **over):
         "note_type": "todo",
     }
     fields.update(over)
-    db = factory()
+    # Set-up, not a user edit: keep the write-back hook out of it.
+    db = internal_session(factory())
     try:
         db.add(Note(**fields))
         db.commit()
@@ -158,11 +160,13 @@ async def test_archiving_a_task_completes_it_upstream(env):
 @pytest.mark.asyncio
 async def test_ticking_a_checklist_item_queues_an_update(env):
     client_factory, factory, pushes = env
-    note_id = _note(factory, remote_id="T1", remote_list_id="L1",
-                    items=json.dumps([{"text": "2%", "done": False}]))
+    note_id = _note(factory, remote_id="T1", remote_list_id="L1", content="- [ ] 2%")
     async with client_factory() as client:
-        res = await client.post(f"/api/notes/{note_id}/items/0/toggle")
-    assert res.json()["items"][0]["done"] is True
+        revision = (await client.get(f"/api/notes/{note_id}")).json()["body_revision"]
+        res = await client.post(f"/api/notes/{note_id}/items/0/toggle",
+                                json={"body_revision": revision})
+    assert res.status_code == 200, res.text
+    assert _get(factory, note_id).content == "- [x] 2%"
     assert pushes == [(USER, note_id, "update")]
 
 
@@ -216,17 +220,21 @@ async def test_deleting_a_task_that_never_reached_graph_queues_nothing(env):
 
 
 @pytest.mark.asyncio
-async def test_turning_a_task_back_into_a_note_removes_it_upstream(env):
-    """It is no longer a task, so it should not stay in the task list."""
+async def test_a_linked_checklist_that_gains_prose_stays_in_to_do(env):
+    """Editing a synced checklist must never delete the task upstream: notes
+    are markdown, so a paragraph added next to the steps is just a longer body."""
     client_factory, factory, pushes = env
-    note_id = _note(factory, remote_id="T1", remote_list_id="L1")
+    note_id = _note(factory, remote_id="T1", remote_list_id="L1", content="- [ ] 2%")
     async with client_factory() as client:
-        res = await client.put(f"/api/notes/{note_id}", json={"note_type": "note"})
-    assert res.status_code == 200
-    assert pushes == [(USER, note_id, "delete")]
+        revision = (await client.get(f"/api/notes/{note_id}")).json()["body_revision"]
+        res = await client.put(f"/api/notes/{note_id}", json={
+            "content": "from the corner shop\n\n- [ ] 2%", "body_revision": revision,
+        })
+    assert res.status_code == 200, res.text
+    assert pushes == [(USER, note_id, "update")]
     note = _get(factory, note_id)
-    assert note.remote_id is None and note.origin is None
-    assert factory().query(MsTodoDeletedNote).count() == 1
+    assert note.remote_id == "T1" and note.todo_sync_pending == "update"
+    assert factory().query(MsTodoDeletedNote).count() == 0
 
 
 # ── Connection management ─────────────────────────────────────────

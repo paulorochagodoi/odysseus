@@ -1,12 +1,12 @@
 """The agent's note tool must write back to To Do like the HTTP routes do.
 
 `src/tools/notes.py` writes to the notes table directly rather than going
-through `/api/notes`, so it needs its own write-back. Without it a task the
-agent added or ticked off would exist only in Odysseus — the split-brain the
-sync exists to prevent, and exactly the gap the calendar tools had.
+through `/api/notes`. Without a write-back a task the agent added or ticked off
+would exist only in Odysseus — the split-brain the sync exists to prevent, and
+exactly the gap the calendar tools had.
 
-The HTTP routes hand the push to BackgroundTasks; the agent has no response
-to hang one off, so it awaits the same write-back directly.
+Both doors share the session-level hook in `core/note_todo_hooks.py`, so the
+tool needs no write-back of its own; these tests pin that it is covered.
 """
 
 import asyncio
@@ -21,6 +21,9 @@ from sqlalchemy.pool import NullPool
 
 import core.database as cdb
 from core.database import MsTodoDeletedNote, Note
+from core import note_todo_hooks as hooks
+from core.note_todo_hooks import internal_session
+from core.note_writes import note_body_revision
 from src import msgraph_todo as mt
 from src.tools.notes import do_manage_notes
 
@@ -40,16 +43,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(cdb, "SessionLocal", factory)
 
     pushes = []
-
-    def _record(action):
-        async def _push(owner, note_id):
-            pushes.append((owner, note_id, action))
-            return {"ok": True}
-        return _push
-
-    monkeypatch.setattr(mt, "push_task_create", _record("create"))
-    monkeypatch.setattr(mt, "push_task_update", _record("update"))
-    monkeypatch.setattr(mt, "push_task_delete", _record("delete"))
+    monkeypatch.setattr(hooks, "_dispatch", lambda queued: pushes.extend(queued))
     return factory, pushes
 
 
@@ -63,7 +57,8 @@ def _seed(factory, **over):
         "note_type": "todo",
     }
     fields.update(over)
-    db = factory()
+    # Set-up, not an edit: keep the write-back hook out of it.
+    db = internal_session(factory())
     try:
         db.add(Note(**fields))
         db.commit()
@@ -122,10 +117,12 @@ def test_an_edit_by_the_agent_reaches_to_do(env):
 
 def test_the_agent_ticking_an_item_reaches_to_do(env):
     factory, pushes = env
-    note_id = _seed(factory, remote_id="T1", remote_list_id="L1",
-                    items=json.dumps([{"text": "milk", "done": False}]))
-    out = _run({"action": "toggle_item", "id": note_id, "index": 0})
-    assert out["exit_code"] == 0
+    note_id = _seed(factory, remote_id="T1", remote_list_id="L1", content="- [ ] milk")
+    # A positional flip needs proof of the body it was computed from.
+    revision = note_body_revision(_get(factory, note_id))
+    out = _run({"action": "toggle_item", "id": note_id, "index": 0, "body_revision": revision})
+    assert out["exit_code"] == 0, out
+    assert _get(factory, note_id).content == "- [x] milk"
     assert pushes == [(OWNER, note_id, "update")]
 
 
@@ -162,10 +159,12 @@ def test_a_failing_push_never_loses_the_agents_write(env, monkeypatch):
     fail the tool call."""
     factory, _ = env
 
-    async def _boom(owner, note_id):
+    def _boom(owner, note_id, action):
         raise RuntimeError("graph unreachable")
 
-    monkeypatch.setattr(mt, "push_task_create", _boom)
+    # Run the hand-off inline, so the failure happens inside the test.
+    monkeypatch.setattr(hooks, "_dispatch", hooks._run_pushes)
+    monkeypatch.setattr(mt, "push_note_blocking", _boom)
     out = _run({"action": "add", "title": "Still saved", "note_type": "todo"})
     assert out["exit_code"] == 0
     assert _get(factory, out["note_id"]).title == "Still saved"
