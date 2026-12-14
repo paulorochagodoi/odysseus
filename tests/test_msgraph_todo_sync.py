@@ -24,6 +24,7 @@ from sqlalchemy.pool import NullPool
 
 import core.database as cdb
 from core.database import MsTodoDeletedNote, Note
+from core.note_todo_hooks import internal_session
 from src import msgraph_todo as mt
 
 _TMPDB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -113,7 +114,9 @@ def _add_note(**over):
         "todo_account_id": ACCOUNT,
     }
     fields.update(over)
-    db = _TS()
+    # The sync's own kind of session: a note set up here is not a user edit, so
+    # the write-back hook must not mark it pending.
+    db = internal_session(_TS())
     try:
         note = Note(**fields)
         db.add(note)
@@ -178,7 +181,9 @@ def test_a_moved_etag_alone_does_not_reshuffle_the_board(monkeypatch):
 def test_checklist_items_round_trip_into_the_note(monkeypatch):
     _stub_graph(monkeypatch, [_task(checklistItems=[{"displayName": "2%", "isChecked": True}])])
     _sync()
-    assert json.loads(_notes()[0].items) == [{"text": "2%", "done": True}]
+    note = _notes()[0]
+    assert note.items is None
+    assert note.content == "- [x] 2%"
 
 
 def test_a_pending_local_edit_outranks_the_server_copy(monkeypatch):
@@ -354,7 +359,7 @@ def test_an_existing_task_is_patched_in_place(monkeypatch):
 def test_a_plain_note_is_never_pushed(monkeypatch):
     """Writing every scratch note into someone's task list would be a
     surprise, and none of those shapes survives the round trip."""
-    note_id = _add_note(note_type="note", remote_id=None)
+    note_id = _add_note(note_type="note", origin=None, remote_id=None)
     out = mt._push_blocking(OWNER, note_id, "create")
     assert out["ok"] is True and out["skipped"]
 

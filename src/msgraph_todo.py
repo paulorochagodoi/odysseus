@@ -8,8 +8,9 @@ title, a body, `dueDateTime`, a recurrence and a collection of
 them directly rather than inventing a third model:
 
     To Do list        ↔  the note's label (a tag in the Notes tag bar)
-    todoTask          ↔  a note with note_type="todo"
-    checklistItems    ↔  the note's items[]
+    todoTask          ↔  a note linked to the task (`remote_id`)
+    body              ↔  the note's markdown text, minus its task lines
+    checklistItems    ↔  the note's task lines (`- [ ] step`), in order
     dueDateTime       ↔  due_date (date only)
     reminderDateTime  ↔  due_date (when it carries a time)
     recurrence        ↔  repeat
@@ -22,10 +23,19 @@ be added to the notes UI for a task to be tickable from a phone.
 
 Scope of the sync
 -----------------
-Only `note_type` in `SYNCED_NOTE_TYPES` is pushed. A plain note, a drawing or
+A note is pushed when it is already linked to a task, is stored as a `todo`,
+or is a pure task list (every line a `- [ ]` line). A plain note, a drawing or
 a goal stays local — writing every scratch note into someone's task list
 would be a surprise, and none of those shapes survives the round trip
 intact. Tasks pulled from To Do always land as `todo` notes.
+
+Notes are markdown documents (`Note.content`); the legacy `items` column is
+folded into it at startup. So a task's steps are task lines inside `content`
+and its body is everything else. To Do steps are flat, so nesting is lost on
+the way up, and a step's indent is not restored on the way down.
+
+A note that was linked stays linked when it later gains prose or loses its
+steps: unlinking happens only when the connection is removed.
 
 Auth
 ----
@@ -48,6 +58,8 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
+from core.note_todo_hooks import internal_session
+
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
 MSGRAPH_TODO_SCOPES = (
@@ -55,7 +67,8 @@ MSGRAPH_TODO_SCOPES = (
     "https://graph.microsoft.com/Tasks.ReadWrite"
 )
 
-# Note types that represent a task. Everything else is local-only.
+# Stored note types that represent a task. A linked note, or a pure task list
+# (see `note_should_sync`), is a task whatever its stored type says.
 SYNCED_NOTE_TYPES = ("todo", "checklist")
 
 _HTTP_TIMEOUT = 20
@@ -516,8 +529,10 @@ def graph_task_to_row(task: dict, *, list_tag: str = "") -> dict | None:
     status = str(task.get("status") or "").lower()
     return {
         "title": str(task.get("title") or "").strip(),
-        "content": _body_text(task),
-        "items": json.dumps(items) if items else None,
+        "content": _compose_content(_body_text(task), items),
+        # The checklist lives in `content` as task lines; the legacy column
+        # stays empty so nothing folds it a second time.
+        "items": None,
         "note_type": "todo",
         "label": list_tag or None,
         "pinned": str(task.get("importance") or "").lower() == "high",
@@ -553,12 +568,53 @@ def row_to_graph_task(note: dict) -> dict:
     return body
 
 
+def _compose_content(body: str, items: list) -> str:
+    """Markdown for a task: its body text, then its steps as task lines."""
+    from core.notes_markdown import items_to_markdown
+
+    steps = items_to_markdown(items)
+    body = (body or "").strip()
+    if body and steps:
+        return f"{body}\n\n{steps}"
+    return body or steps
+
+
+def _note_text(note) -> str:
+    """The note's markdown with any not-yet-migrated legacy items folded in."""
+    from core.notes_markdown import effective_content
+
+    return effective_content(note.content, getattr(note, "items", None))
+
+
+def _content_signature(content: str) -> tuple:
+    """What To Do can represent of a note's markdown: body text and steps.
+
+    Two contents with the same signature are the same task to To Do, so a pull
+    must not rewrite one into the other (that would bump `updated_at` on every
+    sync and drop whatever markup the user typed around the steps).
+    """
+    from core.notes_markdown import parse_task_lines, strip_task_lines
+
+    return (
+        strip_task_lines(content or ""),
+        tuple((t["text"], t["done"]) for t in parse_task_lines(content or "")),
+    )
+
+
 def _note_items(note) -> list:
-    try:
-        parsed = json.loads(note.items) if note.items else []
-    except (TypeError, ValueError):
-        return []
-    return [i for i in parsed if isinstance(i, dict)]
+    from core.notes_markdown import parse_task_lines
+
+    return [
+        {"text": t["text"], "done": t["done"]}
+        for t in parse_task_lines(_note_text(note))
+        if t["text"]
+    ]
+
+
+def _note_body(note) -> str:
+    from core.notes_markdown import strip_task_lines
+
+    return strip_task_lines(_note_text(note))
 
 
 # ── Owner scoping ─────────────────────────────────────────────────
@@ -596,6 +652,19 @@ def _apply_row(note, row: dict) -> bool:
         # rides along with a real change instead of counting as one.
         if field == "remote_etag":
             continue
+        if field == "content":
+            if _content_signature(_note_text(note)) == _content_signature(value):
+                continue
+            # Replaces the whole document, so a still-unmigrated legacy
+            # `items` value must not be folded in again afterwards.
+            note.items = None
+            note.content = value
+            changed = True
+            continue
+        if field == "items":
+            if value is None and getattr(note, "items", None):
+                note.items = None
+            continue
         if getattr(note, field, None) != value:
             setattr(note, field, value)
             changed = True
@@ -625,7 +694,7 @@ def _sync_account_blocking(owner: str, account_id: str, token: str) -> dict:
         for l in lists
         if (l.get("wellknownListName") or "") != "defaultList"
     } - {""}
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         for remote_list in lists:
             list_id = str(remote_list.get("id") or "")
@@ -681,7 +750,6 @@ def _sync_account_blocking(owner: str, account_id: str, token: str) -> dict:
                             result["tasks"] += 1
                             continue
                         row["label"] = merge_label(existing.label, list_tag, all_list_tags)
-                        had_items = existing.items
                         changed = _apply_row(existing, row)
                         if existing.remote_list_id != list_id:
                             existing.remote_list_id, changed = list_id, True
@@ -689,8 +757,6 @@ def _sync_account_blocking(owner: str, account_id: str, token: str) -> dict:
                             existing.todo_account_id, changed = account_id, True
                         if existing.origin != "mstodo":
                             existing.origin, changed = "mstodo", True
-                        if changed and had_items != existing.items:
-                            flag_modified(existing, "items")
                         if changed:
                             existing.todo_sync_pending = None
                     else:
@@ -773,15 +839,27 @@ async def sync_mstodo(owner: str) -> dict:
 # ── Push: local → Graph ───────────────────────────────────────────
 
 def note_should_sync(note) -> bool:
-    """Whether a note is a task, and so belongs in Microsoft To Do."""
-    return str(getattr(note, "note_type", "") or "").strip().lower() in SYNCED_NOTE_TYPES
+    """Whether a note is a task, and so belongs in Microsoft To Do.
+
+    A note already linked to a task stays one however its text changes, so
+    adding a paragraph to a synced checklist never deletes it upstream. A new
+    note is a task when it is stored as one, or is nothing but task lines.
+    """
+    if getattr(note, "remote_id", None):
+        return True
+    stored = str(getattr(note, "note_type", "") or "").strip().lower()
+    if stored in SYNCED_NOTE_TYPES:
+        return True
+    from core.notes_markdown import derive_note_type
+
+    return derive_note_type(stored, _note_text(note)) == "checklist"
 
 
 def _note_payload(note) -> dict:
     return {
         "id": note.id,
         "title": note.title,
-        "content": note.content,
+        "content": _note_body(note),
         "items": _note_items(note),
         "label": note.label or "",
         "pinned": bool(note.pinned),
@@ -798,7 +876,7 @@ def _load_note_for_writeback(owner: str, note_id: str) -> dict | None:
     """The payload for a note that should reach To Do, or None."""
     from core.database import Note, SessionLocal
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         note = _scope_owner(db.query(Note), owner).filter(Note.id == note_id).first()
         if not note or not note_should_sync(note):
@@ -817,7 +895,7 @@ def _persist_push_result(owner: str, note_id: str, account_id: str,
                          list_id: str, remote: dict) -> None:
     from core.database import Note, SessionLocal
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         note = _scope_owner(db.query(Note), owner).filter(Note.id == note_id).first()
         if not note:
@@ -842,7 +920,7 @@ def _mark_pending(owner: str, note_id: str, action: str) -> None:
     """Leave a retry marker so the next sync picks the failed push back up."""
     from core.database import Note, SessionLocal
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         note = _scope_owner(db.query(Note), owner).filter(Note.id == note_id).first()
         if note:
@@ -955,7 +1033,7 @@ def _push_delete_blocking(owner: str, note_id: str) -> dict:
     """
     from core.database import MsTodoDeletedNote, SessionLocal
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         tombstone = db.query(MsTodoDeletedNote).filter(
             MsTodoDeletedNote.id == note_id,
@@ -993,7 +1071,7 @@ def _push_delete_blocking(owner: str, note_id: str) -> dict:
 def _clear_tombstone(owner: str, note_id: str) -> None:
     from core.database import MsTodoDeletedNote, SessionLocal
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
         db.query(MsTodoDeletedNote).filter(MsTodoDeletedNote.id == note_id).delete()
         db.commit()
@@ -1052,12 +1130,18 @@ def _pending_writeback_ids(owner: str) -> tuple[list, list]:
     from core.database import MsTodoDeletedNote, Note, SessionLocal
     from sqlalchemy import or_
 
-    db = SessionLocal()
+    db = internal_session(SessionLocal())
     try:
-        rows = _scope_owner(db.query(Note.id), owner).filter(
-            Note.note_type.in_(SYNCED_NOTE_TYPES),
-            or_(Note.todo_sync_pending.isnot(None), Note.remote_id.is_(None)),
-        ).all()
+        # Notes are markdown, so "is this a task" is decided on the loaded row
+        # (`note_should_sync`), not in SQL: a pure task list is a task whatever
+        # its stored type. Rows already linked or marked pending are checked
+        # the same way, so one that stopped qualifying is skipped at push time.
+        rows = [
+            (note.id,) for note in _scope_owner(db.query(Note), owner).filter(
+                or_(Note.todo_sync_pending.isnot(None), Note.remote_id.is_(None)),
+            ).all()
+            if note.todo_sync_pending or note_should_sync(note)
+        ]
         deletes_q = db.query(MsTodoDeletedNote.id)
         if owner:
             deletes_q = deletes_q.filter(MsTodoDeletedNote.owner == owner)

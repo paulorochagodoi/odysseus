@@ -218,6 +218,10 @@ _MIDDLEWARE_PROBE = textwrap.dedent(
         def get_username_for_token(_token):
             return None
 
+        @staticmethod
+        def get_user_created_stamp(_owner):
+            return 1
+
 
     async def ok(request):
         return JSONResponse({
@@ -240,8 +244,9 @@ _MIDDLEWARE_PROBE = textwrap.dedent(
     async def _case(path, token):
         manager = _AuthManager()
         app_module.auth_manager = manager
+        app_module.app.state.auth_manager = manager
         thash = bcrypt.hashpw(TOKEN.encode(), bcrypt.gensalt(rounds=4)).decode()
-        app_module._token_cache = {TOKEN[:8]: [("tok-1", thash, "alice", ["email:read"])]}
+        app_module._token_cache = {TOKEN[:8]: [("tok-1", thash, "alice", ["email:read"], 1)]}
         app_module.app.state._token_cache_dirty = False
 
         middleware = app_module.AuthMiddleware(downstream)
@@ -321,7 +326,7 @@ def test_auth_middleware_does_not_mask_route_errors_as_invalid_token(tmp_path):
     payload = json.loads(line.removeprefix("RESULT="))
 
     # Valid token reaches the route with owner/scopes attached.
-    assert payload["ok"]["status"] == 200
+    assert payload["ok"]["status"] == 200, payload["ok"]
     assert json.loads(payload["ok"]["body"]) == {"owner": "alice", "scopes": ["email:read"]}
 
     # A route exception after successful auth propagates to the normal error
