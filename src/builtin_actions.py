@@ -1694,7 +1694,9 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     and auto-add them to the calendar."""
     import asyncio as _aio
     try:
-        from routes.email_pollers import _run_auto_summarize_once
+        from routes.email_pollers import _run_auto_summarize_once, _calendar_automation_enabled, _load_settings
+        if not _calendar_automation_enabled(_load_settings()):
+            raise TaskNoop("email→calendar: auto calendar is disabled in settings")
         account_id = _email_task_account_id(kwargs)
         attempts = [
             ("3d window, 3 emails", 3, 3, 240),

@@ -76,4 +76,3 @@ export async function showMsTodoForm({ formEl }) {
     window.location.href = '/api/notes/oauth/microsoft/authorize';
   });
 }
-

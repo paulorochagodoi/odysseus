@@ -2,7 +2,8 @@ import { dismissOrRemove, bindMenuDismiss } from '../host.js';
 import { API_BASE, activeDocId, docs } from "../../application/documentState.js";
 import { _hasRichHtmlElement, _htmlToPlainText } from "../../domain/documentKinds.js";
 
-import { _setEmailBodyText, _splitEmailReplyQuote } from "./emailBody.js";
+import { _setEmailBodyText, _emailAiReplyDraftState } from "./emailBody.js";
+import { composeReplyWithSignature } from '../../../emailLibrary/signature.js';
 import { _emailRichbodyActive } from "../richEditor/richBodySync.js";
 import { readEmailReplyResponse, sessionModule, uiModule } from "../host.js";
 
@@ -36,12 +37,8 @@ async function _aiReply(opts = {}) {
         .replace(/<\/?\|(?:assistant|assistan|user|system|tool)\|>?|<\/\|end\|>?/gi, '')
         .trim();
     };
-    const splitCurrent = _splitEmailReplyQuote(currentBody);
-    const ownBodyHtml = String(splitCurrent.body || '');
-    const ownText = _htmlToPlainText(ownBodyHtml).trim();
-    const hasRichElement = _hasRichHtmlElement(ownBodyHtml);
-    const isReplaceableDraft = (!ownText && !hasRichElement) || /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText);
-    if (!isReplaceableDraft) {
+    const draftState = _emailAiReplyDraftState(currentBody);
+    if (!draftState.replaceable) {
       if (uiModule) uiModule.showToast('Reply already has text');
       return;
     }
@@ -95,7 +92,7 @@ async function _aiReply(opts = {}) {
       // Empty-compose path: if there's no original body, send a placeholder
       // so the backend's "no body" guard doesn't fail. The user_hint carries
       // the user's compose intent; the model uses To/Subject + that hint.
-      const bodyForApi = opts.originalBody || splitCurrent.quote || currentBody || (noteHint ? '(no prior email -- compose from the user instructions)' : '');
+      const bodyForApi = opts.originalBody || draftState.quote || draftState.authored || (noteHint ? '(no prior email -- compose from the user instructions)' : '');
       const res = await fetch(`${API_BASE}/api/email/ai-reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -116,8 +113,7 @@ async function _aiReply(opts = {}) {
       });
       const data = await readEmailReplyResponse(res, text => {
         if (!draftStillUnchanged()) return false;
-        const quote = splitCurrent.quote || '';
-        _setEmailBodyText(textarea, text + (quote ? `\n\n${quote}` : ''));
+        _setEmailBodyText(textarea, composeReplyWithSignature(text, draftState.signature, draftState.quote));
         generationBody = textarea.value;
         generationRichHtml = richDraftSnapshot();
         return true;
@@ -137,8 +133,7 @@ async function _aiReply(opts = {}) {
         // currentBody. Without this, AI's invented quote stacked on top
         // of the real one and looked like the history had been "edited".
         cleanReply = cleanReply.replace(/\n*On\b[\s\S]*?\bwrote:[\s\S]*$/m, '').trim();
-        const quote = splitCurrent.quote || '';
-        const newBody = cleanReply + (quote ? `\n\n${quote}` : '');
+        const newBody = composeReplyWithSignature(cleanReply, draftState.signature, draftState.quote);
         // Reconcile the final body only while this generation still owns the draft.
         if (!draftStillUnchanged()) {
           if (uiModule) uiModule.showToast('AI reply ready, but draft was edited', { aiReplyResult: true });

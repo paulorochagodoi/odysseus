@@ -495,6 +495,17 @@ async def _emit_progress(progress_cb, message: str):
         logger.debug("Email task progress callback failed", exc_info=True)
 
 
+
+def _calendar_automation_enabled(settings) -> bool:
+    """Return True only when the user has explicitly enabled auto calendar writes.
+
+    Default is off. This gates LLM extraction (create/update/cancel) and .ics
+    attachment imports. A scheduled task passing do_calendar=True must not
+    bypass a disabled setting.
+    """
+    return bool((settings or {}).get("email_auto_calendar", False))
+
+
 async def _run_auto_summarize_once(do_summary: bool = True, do_reply: bool = True,
                                    do_tag: bool = False, do_spam: bool = False,
                                    do_calendar: bool = False,
@@ -671,16 +682,16 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     auto_reply_away = bool(auto_reply and not auto_reply_draft and _away_reply_active(settings, account_id))
     auto_tag = settings.get("email_auto_tag", False)
     auto_spam = settings.get("email_auto_spam", False)
-    auto_cal = settings.get("email_auto_calendar", False)
+    auto_cal = _calendar_automation_enabled(settings)
     if away_only:
         auto_sum = False
         auto_reply_draft = False
         auto_tag = False
         auto_spam = False
         auto_cal = False
-    # Calendar files are deterministic input and should be imported even when
-    # the optional AI calendar-extraction toggle is off.
-    calendar_attachment_scan = True
+    # .ics imports used to run even when email_auto_calendar was off.
+    # They now follow the same explicit opt-in, defaulting to disabled.
+    calendar_attachment_scan = auto_cal
     if not auto_sum and not auto_reply_draft and not auto_reply_away and not auto_tag and not auto_spam and not auto_cal and not calendar_attachment_scan:
         return "Nothing to do"
 

@@ -4,6 +4,8 @@ import { syncHighlighting } from '../editor/sourceEditor.js';
 import { _emailQuoteMarkerMatch } from "../../domain/emailMessage.js";
 
 import { _persistEmailLocalDraftSoon } from "./localDraft.js";
+import { splitSignature } from '../../../emailLibrary/signature.js';
+import { _hasRichHtmlElement } from "../../domain/documentKinds.js";
 
 export let _emailStreamAnimFrame = null;
 export let _emailStreamRenderedBody = '';
@@ -305,6 +307,31 @@ function _stripEmailReplyQuoteText(text) {
     const split = _splitEmailReplyQuote(text);
     return { body: split.body, stripped: split.stripped };
   }
+
+// Whether an AI reply may fill this draft. Only text the user typed counts:
+// the quoted original and the composer's signature (everything from its
+// "-- " delimiter down) do not, nor does the drafting placeholder.
+export function _emailAiReplyDraftState(body) {
+    const split = _splitEmailReplyQuote(body);
+    const ownHtml = String(split.body || '');
+    const { authored, signature } = _emailReplySignatureSplit(split.body);
+    const replaceable = (!authored && !_hasRichHtmlElement(ownHtml))
+      || /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(authored);
+    return { replaceable, authored, signature, quote: split.quote || '' };
+}
+
+// The reply's own part (quote already removed), split into what the user
+// typed and the signature block the composer inserted. HTML bodies keep
+// their line structure so the "-- " delimiter still sits on its own line.
+function _emailReplySignatureSplit(body) {
+    const raw = String(body || '');
+    if (!/<[a-z][^>]*>/i.test(raw)) return splitSignature(raw);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = raw
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|h[1-6]|blockquote|pre)>/gi, '$&\n');
+    return splitSignature(tpl.content.textContent || '');
+}
 
 export function focusEmailReplyBody() {
     if (window.innerWidth > 768) return false;

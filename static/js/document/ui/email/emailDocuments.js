@@ -6,7 +6,8 @@ import { API_BASE, activeDocId, docs, _lastSessionId } from "../../application/d
 
 import { _parseEmailHeader, _buildEmailContent, _buildEmailContentFromFields } from "../../domain/emailMessage.js";
 
-import { _setEmailBodyText, _splitEmailReplyQuote, _emailBodyToHtml, _emailReplyOwnText } from "./emailBody.js";
+import { _setEmailBodyText, _splitEmailReplyQuote, _emailBodyToHtml, _emailReplyOwnText, _emailAiReplyDraftState } from "./emailBody.js";
+import { composeReplyWithSignature } from '../../../emailLibrary/signature.js';
 
 import { _showEmailFields } from "./composerFields.js";
 
@@ -146,15 +147,14 @@ export async function replaceEmailReplyBody(docId, replyText, { force = false } 
     const doc = docs.get(docId);
     if (!doc) return;
     const fields = _parseEmailHeader(doc.content || '');
-    const oldSplit = _splitEmailReplyQuote(fields.body || '');
-    const quote = oldSplit.quote;
-    const ownText = _emailReplyOwnText(fields.body || '');
+    const draftState = _emailAiReplyDraftState(fields.body || '');
+    const quote = draftState.quote;
     const initialBody = fields.body || '';
-    if (!force && ownText && !/^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText)) {
+    if (!force && draftState.authored && !/^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(draftState.authored)) {
       if (uiModule) uiModule.showToast('AI reply ready, but draft was edited');
       return;
     }
-    const body = String(replyText || '').trim() + (quote ? `\n\n${quote}` : '');
+    const body = composeReplyWithSignature(replyText, draftState.signature, quote);
     if (activeDocId === docId) {
       const textarea = document.getElementById('doc-editor-textarea');
       const rich = _emailRichbodyActive();
